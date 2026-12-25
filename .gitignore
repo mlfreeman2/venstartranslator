@@ -14,3 +14,6 @@ VenstarTranslator/VenstarTranslator.db
 coverage/
 TestResults/
 *.cobertura.xml
+
+.local-data/**
+_staging/**
