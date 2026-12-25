@@ -51,7 +51,7 @@ Without `--no-launch-profile`, launchSettings.json forces `ASPNETCORE_ENVIRONMEN
 ## Test
 
 ```bash
-dotnet test VenstarTranslator.sln   # 292 tests, all pass, <1 s test run after build
+dotnet test VenstarTranslator.sln   # 320 tests, all pass, <1 s test run after build
 ```
 
 ## Gotchas

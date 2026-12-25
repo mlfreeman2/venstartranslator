@@ -50,7 +50,8 @@ The application runs on port 8080 by default (HTTP). The web UI is accessible at
 - `UdpBroadcaster`: Broadcasts packets to `255.255.255.255:5001`
 - `HangfireJobManager`: Adds/removes recurring Hangfire jobs
 - `SettingsService`: Reads/writes `settings.json` (stored next to `sensors.json`); migrates the legacy `healthChecksBaseUrl` field to the mode-based format
-- `HealthChecksClient`: healthchecks.io success/failure pings and management API operations (create/rename/pause/resume/delete checks)
+- `HealthChecksClient`: healthchecks.io success/failure/log pings and management API operations (create/rename/pause/resume/delete checks)
+- `HealthChecksProvisioner`: static helper that creates and maintains the sensor checks and the app's own `_liveness` check
 - `ProtobufCaptureService`: the app's only **receive** path — a singleton that (on demand) binds UDP 5001, runs a receive loop, decodes each datagram via `VenstarPacketDecoder`, and holds them in an in-memory ring buffer (cap 2000). Socket opens on Start, closes on Stop, so port 5001 is free when not diagnosing. Backs the Protobuf Listener page (see below). `ProtobufListenerPort` config key (default `5001`; `0` = ephemeral, used by tests)
 - `VenstarPacketDecoder`: pure/stateless decode of a datagram into a `CapturedMessage`. Uses a **decode-only mirror model** (`Models/ProtobufCapture/Wire.cs`) whose members are all nullable with no initializers, so absent wire fields decode to `null` (never the emit model's `Battery = 100` / zero defaults). Applies a validity gate so garbage that "parses" is marked undecodable; projects a flat `SensorSummary` (reverse temperature index → °C/°F, fault detection) for sensor commands
 - `BuildInfo`: static helper reading the build's `InformationalVersion` + `GitSha` (stamped at Docker build time), cached, never throws (unstamped local build → `dev`/`local`)
@@ -169,14 +170,20 @@ Global settings are edited via the web UI Settings dialog (gear icon) and persis
 - **HealthChecksMode**: `none` (default), `saas` (hosted healthchecks.io), or `selfhosted`
 - **HealthChecksSelfHostedUrl**: Base URL of a self-hosted healthchecks instance (only used in `selfhosted` mode)
 - **HealthChecksApiKey**: Optional management API key
+- **HealthChecksFailureThreshold**: 1-15, default 3. The Nth consecutive failed broadcast is the first one sent as a failure ping
+- **LivenessCheckUuid**: Written by the app when it creates its `_liveness` check; ignored in `PUT /api/settings`
 
 ### Healthchecks.io Integration
 - Ping URL construction is centralized in `HealthChecksClient.GetPingUrl()`: SaaS pings go to `https://hc-ping.com/{uuid}` (no path prefix), self-hosted pings go to `{baseUrl}/ping/{uuid}`
 - Success pings are `GET` to the ping URL; failure pings are `POST` to `{pingUrl}/fail` with error details in the body (truncated to 10 KB)
+- Failures below `HealthChecksFailureThreshold` are `POST`ed to `{pingUrl}/log` instead (`HealthChecksClient.ReportBroadcastFailureAsync`): recorded in the check's history, but neither its status nor its silence timer changes. The "Problem" badge has its own fixed threshold (5)
+- Because `/log` doesn't reset the timer, a sensor check's timeout + grace must outlast 15 broadcast intervals (`HealthChecksProvisioner.GetSensorSchedule`)
+- `Tasks.SendLivenessPing` pings the app's own `_liveness` check every minute through Hangfire, so a stuck scheduler shows up as well as a dead process
 - Pings are fired by `BroadcastTrackingFilter` after every broadcast attempt for sensors with a `HealthCheckUuid`
 - Management API: SaaS uses `https://healthchecks.io/api/v3`; self-hosted derives `{scheme}://{host}[:port]/api/v3` from the configured URL
-- With an API key and instance name configured, checks are managed automatically: created for new sensors (timeout/grace 300s/1200s for Outdoor, 60s/300s for others), renamed when a sensor or the instance is renamed, paused/resumed on disable/enable, deleted with the sensor
-- On startup and on settings save, checks are backfilled for any sensors missing a UUID
+- With an API key and instance name configured, checks are managed automatically: created for new sensors (timeout/grace 300s/5100s for Outdoor, 60s/1200s for others; the liveness check uses 60s/180s), renamed when a sensor or the instance is renamed, paused/resumed on disable/enable, deleted with the sensor
+- On startup and on settings save, `HealthChecksProvisioner` creates missing checks (sensors without a UUID, liveness) and refreshes the schedules of the existing ones in the background
+- When the settings move to another healthchecks server or turn the integration off, the old liveness check is deleted
 
 ## Sensor Configuration
 
@@ -243,7 +250,7 @@ The web UI provides real-time sensor health monitoring that mirrors the thermost
 - Updates `LastSuccessfulBroadcast` timestamp on successful broadcasts
 - Tracks `ConsecutiveFailures` counter and `LastErrorMessage` in database
 - Caches `LastPacketBytes` for manual resend capability
-- Fires healthchecks.io success/failure pings (fire-and-forget) for sensors with a `HealthCheckUuid`
+- Fires healthchecks.io success/failure/log pings (fire-and-forget) for sensors with a `HealthCheckUuid`
 - Distinguishes between user-friendly `VenstarTranslatorException` messages (stored in database) and system exceptions (logged only)
 - Logs errors with exception details on failures
 - Logs warnings when broadcasts become stale (matching thermostat error threshold)

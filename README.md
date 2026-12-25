@@ -180,9 +180,15 @@ When provided, the application fully manages healthchecks.io checks alongside yo
 - Renames checks when sensor names or instance name change
 - Pauses/unpauses checks when sensors are enabled/disabled
 - Deletes checks when sensors are removed
-- Requires an Instance Name to be set
+- Creates a `_liveness` check for the application itself, pinged every minute; it goes down about 4 minutes after the application stops
+- Sets the period and grace time of all these checks on startup and whenever settings are saved, overwriting changes made on healthchecks.io
+- Requires an Instance Name to be set, and a read-write API key from the project that holds your checks
 
-**Per-sensor Health Check UUID**: Each sensor has an optional UUID field. When a management API key is configured, UUIDs are auto-populated. Without an API key, you can manually enter UUIDs for checks you've created on healthchecks.io yourself. Either way, the application pings success/failure to healthchecks.io after each broadcast attempt.
+**Alert After Consecutive Failures** (1-15, default 3): how many broadcasts in a row must fail before a sensor's check goes down. Data sources sometimes miss a single request, and the thermostat tolerates a few missing packets too. Earlier failures are only recorded in the check's event history, so you can still look for patterns. Set it to 1 to be alerted on every failure. Outdoor sensors broadcast every 5 minutes, so 3 failures take about 15 minutes there.
+
+If you manage the checks yourself (no API key), set their grace time longer than this many broadcasts. Otherwise healthchecks.io marks a check down for being silent before the limit is reached.
+
+**Per-sensor Health Check UUID**: Each sensor has an optional UUID field. When a management API key is configured, UUIDs are auto-populated. Without an API key, you can manually enter UUIDs for checks you've created on healthchecks.io yourself. Either way, the application pings healthchecks.io after each broadcast attempt.
 
 ### Health Monitoring
 
@@ -197,7 +203,7 @@ The web UI provides built-in monitoring for sensor broadcast health:
 - **Resend Last Packet**: Each sensor has a "Resend Last Packet" button for troubleshooting thermostat connectivity. This resends the exact packet from the last broadcast.
 - **Logs**: Full exception details are logged to console/Docker logs. Check with `docker logs venstartranslator`.
 
-When healthchecks.io is configured, success and failure pings are sent after each broadcast attempt, enabling external alerting via email, Slack, or other notification channels.
+When healthchecks.io is configured, a ping is sent after each broadcast attempt, and a check goes down after the configured number of consecutive failures (see [Settings](#settings)), enabling external alerting via email, Slack, or other notification channels.
 
 ### Protobuf Listener (diagnostic)
 
@@ -406,7 +412,7 @@ The thermostat receives these packets exactly as if they came from genuine Venst
 
 All persistent configuration is stored in the `./data` directory:
 - **`sensors.json`**: Sensor configurations (names, URLs, JSONPath queries, UUIDs, etc.)
-- **`settings.json`**: Application settings (instance name, healthchecks.io mode and API key)
+- **`settings.json`**: Application settings (instance name, healthchecks.io mode, API key, failure threshold and liveness check UUID)
 
 Back up both files to preserve your configuration. The application also creates SQLite databases in the container for internal state, but these are regenerated from the JSON files on startup.
 

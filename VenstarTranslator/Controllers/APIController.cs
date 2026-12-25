@@ -159,10 +159,11 @@ public class API : ControllerBase
         current.IgnoreSSLErrors = updatedDTO.IgnoreSSLErrors;
         current.HealthCheckUuid = updatedDTO.HealthCheckUuid;
 
-        // Clear LastSuccessfulBroadcast when enabled state changes to start fresh
+        // Reset problem tracking when enabled state changes to start fresh
         if (enabledStateChanged)
         {
             current.LastSuccessfulBroadcast = null;
+            current.ConsecutiveFailures = 0;
         }
 
         current.Headers.Clear();
@@ -208,14 +209,14 @@ public class API : ControllerBase
             // Rename check to match convention
             if (current.Name != oldName)
             {
-                var newConventionName = BuildCheckName(instanceName, current.SensorID, current.Name);
+                var newConventionName = HealthChecksProvisioner.BuildSensorCheckName(instanceName, current.SensorID, current.Name);
                 _ = Task.Run(() => _healthChecksClient.RenameCheckAsync(apiBase, apiKey, uuid, newConventionName));
             }
 
             // Update schedule if purpose changed
             if (current.Purpose != oldPurpose)
             {
-                var (timeout, grace) = GetCheckSchedule(current.Purpose);
+                var (timeout, grace) = HealthChecksProvisioner.GetSensorSchedule(current.Purpose);
                 _ = Task.Run(() => _healthChecksClient.UpdateCheckScheduleAsync(apiBase, apiKey, uuid, timeout, grace));
             }
         }
@@ -265,8 +266,8 @@ public class API : ControllerBase
         if (apiBase != null && string.IsNullOrEmpty(sensor.HealthCheckUuid))
         {
             var instanceName = _settingsService.GetSettings().InstanceName;
-            var checkName = BuildCheckName(instanceName, sensor.SensorID, sensor.Name);
-            var (timeout, grace) = GetCheckSchedule(sensor.Purpose);
+            var checkName = HealthChecksProvisioner.BuildSensorCheckName(instanceName, sensor.SensorID, sensor.Name);
+            var (timeout, grace) = HealthChecksProvisioner.GetSensorSchedule(sensor.Purpose);
             var uuid = await _healthChecksClient.CreateCheckAsync(apiBase, apiKey, checkName, timeout, grace);
             if (uuid != null)
             {
@@ -344,7 +345,9 @@ public class API : ControllerBase
             InstanceName = string.IsNullOrWhiteSpace(settings.InstanceName) ? null : settings.InstanceName.Trim(),
             HealthChecksMode = mode,
             HealthChecksSelfHostedUrl = string.IsNullOrWhiteSpace(settings.HealthChecksSelfHostedUrl) ? null : settings.HealthChecksSelfHostedUrl.Trim(),
-            HealthChecksApiKey = string.IsNullOrWhiteSpace(settings.HealthChecksApiKey) ? null : settings.HealthChecksApiKey.Trim()
+            HealthChecksApiKey = string.IsNullOrWhiteSpace(settings.HealthChecksApiKey) ? null : settings.HealthChecksApiKey.Trim(),
+            HealthChecksFailureThreshold = settings.HealthChecksFailureThreshold,
+            LivenessCheckUuid = oldSettings.LivenessCheckUuid
         };
 
         if (mode == "selfhosted" && string.IsNullOrWhiteSpace(toSave.HealthChecksSelfHostedUrl))
@@ -357,18 +360,34 @@ public class API : ControllerBase
             return StatusCode(400, new MessageResponse { Message = "Instance Name is required when a Healthchecks.io API Key is provided." });
         }
 
+        if (toSave.HealthChecksFailureThreshold is < SettingsDTO.MinFailureThreshold or > SettingsDTO.MaxFailureThreshold)
+        {
+            return StatusCode(400, new MessageResponse { Message = $"Alert After Consecutive Failures must be a whole number from {SettingsDTO.MinFailureThreshold} to {SettingsDTO.MaxFailureThreshold}." });
+        }
+
+        var apiBase = HealthChecksClient.GetApiBaseUrl(toSave);
+        var retireLivenessCheck = !string.IsNullOrWhiteSpace(oldSettings.LivenessCheckUuid) && HealthChecksClient.GetApiBaseUrl(oldSettings) != apiBase;
+        if (retireLivenessCheck)
+        {
+            toSave.LivenessCheckUuid = null;
+        }
+
         _settingsService.SaveSettings(toSave);
 
-        // Backfill checks for sensors without UUIDs when API key is configured
-        var apiBase = HealthChecksClient.GetApiBaseUrl(toSave);
+        if (retireLivenessCheck)
+        {
+            await HealthChecksProvisioner.RetireLivenessCheckAsync(_healthChecksClient, oldSettings, _logger);
+        }
+
+        // Create missing checks and refresh the existing ones when API key is configured
         if (apiBase != null && !string.IsNullOrWhiteSpace(toSave.HealthChecksApiKey))
         {
-            await BackfillHealthChecksAsync(apiBase, toSave.HealthChecksApiKey, toSave.InstanceName);
+            await HealthChecksProvisioner.ProvisionAsync(_healthChecksClient, _settingsService, toSave, _db, _config, _logger);
 
             // Rename existing checks if instance name changed
             if (oldSettings.InstanceName != toSave.InstanceName)
             {
-                await RenameChecksForInstanceNameChangeAsync(apiBase, toSave.HealthChecksApiKey, toSave.InstanceName);
+                await RenameChecksForInstanceNameChangeAsync(apiBase, toSave);
             }
         }
 
@@ -472,12 +491,20 @@ public class API : ControllerBase
         return (apiBase, settings.HealthChecksApiKey);
     }
 
-    private async Task RenameChecksForInstanceNameChangeAsync(string apiBaseUrl, string apiKey, string newInstanceName)
+    private async Task RenameChecksForInstanceNameChangeAsync(string apiBaseUrl, SettingsDTO settings)
     {
+        var apiKey = settings.HealthChecksApiKey;
+
+        if (!string.IsNullOrWhiteSpace(settings.LivenessCheckUuid))
+        {
+            await _healthChecksClient.RenameCheckAsync(apiBaseUrl, apiKey, settings.LivenessCheckUuid,
+                HealthChecksProvisioner.BuildLivenessCheckName(settings.InstanceName));
+        }
+
         var sensorsWithUuid = _db.Sensors.Where(s => s.HealthCheckUuid != null && s.HealthCheckUuid != "").ToList();
         foreach (var sensor in sensorsWithUuid)
         {
-            var newConventionName = BuildCheckName(newInstanceName, sensor.SensorID, sensor.Name);
+            var newConventionName = HealthChecksProvisioner.BuildSensorCheckName(settings.InstanceName, sensor.SensorID, sensor.Name);
             var renamed = await _healthChecksClient.RenameCheckAsync(apiBaseUrl, apiKey, sensor.HealthCheckUuid, newConventionName);
             if (renamed)
             {
@@ -486,51 +513,5 @@ public class API : ControllerBase
                     sensor.SensorID, sensor.Name, newConventionName);
             }
         }
-    }
-
-    private async Task BackfillHealthChecksAsync(string apiBaseUrl, string apiKey, string instanceName)
-    {
-        var sensorsWithoutUuid = _db.Sensors.Where(s => s.HealthCheckUuid == null || s.HealthCheckUuid == "").ToList();
-        foreach (var sensor in sensorsWithoutUuid)
-        {
-            var name = BuildCheckName(instanceName, sensor.SensorID, sensor.Name);
-            var (timeout, grace) = GetCheckSchedule(sensor.Purpose);
-            var uuid = await _healthChecksClient.CreateCheckAsync(apiBaseUrl, apiKey, name, timeout, grace);
-            if (uuid != null)
-            {
-                sensor.HealthCheckUuid = uuid;
-                _db.SaveChanges();
-                SensorOperations.SyncToJsonFile(_config, _db);
-                _logger.LogInformation(
-                    "Created healthchecks.io check for sensor {SensorID} ({Name}): {Uuid}",
-                    sensor.SensorID, sensor.Name, uuid);
-
-                if (!sensor.Enabled)
-                {
-                    _ = Task.Run(() => _healthChecksClient.PauseCheckAsync(apiBaseUrl, apiKey, uuid));
-                }
-            }
-            else
-            {
-                _logger.LogWarning(
-                    "Failed to create healthchecks.io check for sensor {SensorID} ({Name}). Will retry on next startup or settings save.",
-                    sensor.SensorID, sensor.Name);
-            }
-        }
-    }
-
-    private static string BuildCheckName(string instanceName, byte sensorID, string sensorName)
-    {
-        if (!string.IsNullOrWhiteSpace(instanceName))
-        {
-            return $"Venstar Translator - {instanceName} - [{sensorID}] {sensorName}";
-        }
-
-        return $"Venstar Translator - [{sensorID}] {sensorName}";
-    }
-
-    private static (int timeout, int grace) GetCheckSchedule(SensorPurpose purpose)
-    {
-        return purpose == SensorPurpose.Outdoor ? (300, 1200) : (60, 300);
     }
 }

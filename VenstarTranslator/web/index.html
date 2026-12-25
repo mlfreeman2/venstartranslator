@@ -247,8 +247,14 @@
             </div>
             <div class="mb-3" id="api-key-group" style="display: none;">
               <label for="settings-healthChecksApiKey" class="form-label">Management API Key <small class="text-muted">(optional)</small></label>
-              <input type="password" id="settings-healthChecksApiKey" class="form-control" placeholder="Your management API key">
-              <div class="form-text">When set, checks are auto-created, renamed, paused/unpaused, and deleted alongside sensors. Requires Instance Name.</div>
+              <input type="password" id="settings-healthChecksApiKey" class="form-control" placeholder="Your management API key" oninput="toggleHealthChecksMode()">
+              <div class="form-text">When set, checks are auto-created, renamed, paused/unpaused, and deleted alongside sensors, and a <code>_liveness</code> check tracks the app itself. Requires Instance Name. Period and grace time of these checks are set by the app.</div>
+            </div>
+            <div class="mb-3" id="failure-threshold-group" style="display: none;">
+              <label for="settings-failureThreshold" class="form-label">Alert After Consecutive Failures</label>
+              <input type="number" id="settings-failureThreshold" class="form-control" min="1" max="15" step="1" value="3">
+              <div class="form-text">How many broadcasts in a row must fail before a sensor's check goes down (1&ndash;15). Earlier failures are only logged on the check. Sensors broadcast every minute; Outdoor sensors every 5 minutes.</div>
+              <div class="form-text text-warning-emphasis" id="failure-threshold-grace-note" style="display: none;">Without an API key, set the grace time of your checks yourself: longer than this many broadcasts, or they go down early.</div>
             </div>
           </form>
         </div>

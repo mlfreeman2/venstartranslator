@@ -41,7 +41,14 @@ public class HealthChecksClient : IHealthChecksClient
         }
     }
 
-    public async Task PingFailureAsync(string pingUrl, string body)
+    public Task PingFailureAsync(string pingUrl, string body) => PostPingAsync(pingUrl, "fail", body);
+
+    /// <summary>
+    /// Record an event in the check's history without changing its status or resetting its timer.
+    /// </summary>
+    public Task PingLogAsync(string pingUrl, string body) => PostPingAsync(pingUrl, "log", body);
+
+    private async Task PostPingAsync(string pingUrl, string signal, string body)
     {
         if (string.IsNullOrWhiteSpace(pingUrl))
         {
@@ -53,12 +60,26 @@ public class HealthChecksClient : IHealthChecksClient
             using var client = _httpClientFactory.CreateClient("HealthChecks");
             var truncated = TruncateBody(body);
             var content = new StringContent(truncated, Encoding.UTF8, "text/plain");
-            await client.PostAsync(pingUrl + "/fail", content);
+            await client.PostAsync($"{pingUrl}/{signal}", content);
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Failed to send healthchecks.io failure ping to {Url}", pingUrl);
+            _logger.LogWarning(ex, "Failed to send healthchecks.io {Signal} ping to {Url}", signal, pingUrl);
         }
+    }
+
+    /// <summary>
+    /// Report one failed broadcast. Below the configured number of consecutive failures it is only
+    /// logged on the check; from that number on it marks the check as down.
+    /// </summary>
+    internal static Task ReportBroadcastFailureAsync(IHealthChecksClient client, SettingsDTO settings, string pingUrl, int consecutiveFailures, string body)
+    {
+        // Clamped because settings.json can be edited by hand
+        var threshold = Math.Clamp(settings.HealthChecksFailureThreshold, SettingsDTO.MinFailureThreshold, SettingsDTO.MaxFailureThreshold);
+
+        return consecutiveFailures >= threshold
+            ? client.PingFailureAsync(pingUrl, body)
+            : client.PingLogAsync(pingUrl, $"Failure {consecutiveFailures} of {threshold} before alerting: {body}");
     }
 
     public async Task<string> CreateCheckAsync(string apiBaseUrl, string apiKey, string name, int timeout, int grace)

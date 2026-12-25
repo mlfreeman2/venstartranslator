@@ -121,6 +121,44 @@ public class HealthChecksClientTests
         await _client.PingFailureAsync("https://hc-ping.com/abc-123", "it broke");
     }
 
+    [Fact]
+    public async Task PingLogAsync_PostsBodyToLogUrl()
+    {
+        await _client.PingLogAsync("https://hc-ping.com/abc-123", "hiccup");
+
+        var request = Assert.Single(_handler.Requests);
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal("https://hc-ping.com/abc-123/log", request.Url);
+        Assert.Equal("hiccup", request.Body);
+    }
+
+    [Theory]
+    [InlineData(1, 1, "fail")]
+    [InlineData(3, 1, "log")]
+    [InlineData(3, 2, "log")]
+    [InlineData(3, 3, "fail")]
+    [InlineData(3, 4, "fail")]
+    [InlineData(15, 14, "log")]
+    [InlineData(15, 15, "fail")]
+    [InlineData(0, 1, "fail")]    // hand-edited settings.json: clamped to 1
+    [InlineData(99, 15, "fail")]  // hand-edited settings.json: clamped to 15
+    public async Task ReportBroadcastFailure_SignalsFailureFromThresholdOn(int threshold, int failures, string expectedSignal)
+    {
+        var settings = new SettingsDTO { HealthChecksFailureThreshold = threshold };
+
+        await HealthChecksClient.ReportBroadcastFailureAsync(_client, settings, "https://hc-ping.com/abc-123", failures, "it broke");
+
+        var request = Assert.Single(_handler.Requests);
+        Assert.Equal($"https://hc-ping.com/abc-123/{expectedSignal}", request.Url);
+        Assert.EndsWith("it broke", request.Body);
+    }
+
+    [Fact]
+    public void FailureThreshold_DefaultsToThree()
+    {
+        Assert.Equal(3, new SettingsDTO().HealthChecksFailureThreshold);
+    }
+
     #endregion
 
     #region Management API methods

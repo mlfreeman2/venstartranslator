@@ -19,6 +19,11 @@ public class HangfireJobManager : IHangfireJobManager
         _recurringJobManager.AddOrUpdate<Tasks>(jobId, tasks => tasks.SendDataPacket(sensorID), cronExpression);
     }
 
+    public void AddOrUpdateLivenessJob()
+    {
+        _recurringJobManager.AddOrUpdate<Tasks>("Liveness ping", tasks => tasks.SendLivenessPing(), Cron.Minutely());
+    }
+
     public void RemoveRecurringJob(string jobId)
     {
         _recurringJobManager.RemoveIfExists(jobId);

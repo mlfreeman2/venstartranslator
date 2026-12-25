@@ -128,55 +128,16 @@ using (var scope = app.Services.CreateScope())
                 }
             }
 
-            // Backfill healthchecks.io checks for sensors without UUIDs
+            // Create missing healthchecks.io checks and refresh the schedules of the existing ones
             var settingsService = scope.ServiceProvider.GetRequiredService<ISettingsService>();
             var healthChecksClient = scope.ServiceProvider.GetRequiredService<IHealthChecksClient>();
-            var startupSettings = settingsService.GetSettings();
-            var apiBase = HealthChecksClient.GetApiBaseUrl(startupSettings);
-            if (apiBase != null && !string.IsNullOrWhiteSpace(startupSettings.HealthChecksApiKey))
-            {
-                if (string.IsNullOrWhiteSpace(startupSettings.InstanceName))
-                {
-                    app.Logger.LogWarning("Healthchecks.io API key is configured but Instance Name is blank. "
-                        + "Skipping healthcheck backfill. Set an Instance Name in Settings to enable healthcheck management.");
-                }
-                else
-                {
-                    var sensorsWithoutUuid = dbContext.Sensors
-                        .Where(s => s.HealthCheckUuid == null || s.HealthCheckUuid == "")
-                        .ToList();
-
-                    foreach (var sensor in sensorsWithoutUuid)
-                    {
-                        string checkName = $"Venstar Translator - {startupSettings.InstanceName} - [{sensor.SensorID}] {sensor.Name}";
-                        int timeout = sensor.Purpose == VenstarTranslator.Models.Enums.SensorPurpose.Outdoor ? 300 : 60;
-                        int grace = sensor.Purpose == VenstarTranslator.Models.Enums.SensorPurpose.Outdoor ? 1200 : 300;
-
-                        var uuid = healthChecksClient.CreateCheckAsync(apiBase, startupSettings.HealthChecksApiKey, checkName, timeout, grace)
-                            .GetAwaiter().GetResult();
-
-                        if (uuid != null)
-                        {
-                            sensor.HealthCheckUuid = uuid;
-                            dbContext.SaveChanges();
-
-                            if (!sensor.Enabled)
-                            {
-                                healthChecksClient.PauseCheckAsync(apiBase, startupSettings.HealthChecksApiKey, uuid)
-                                    .GetAwaiter().GetResult();
-                            }
-                        }
-                    }
-
-                    // Sync to JSON once after all backfill
-                    if (sensorsWithoutUuid.Any(s => !string.IsNullOrEmpty(s.HealthCheckUuid)))
-                    {
-                        SensorOperations.SyncToJsonFile(config, dbContext);
-                    }
-                }
-            }
+            HealthChecksProvisioner.ProvisionAsync(healthChecksClient, settingsService, settingsService.GetSettings(), dbContext, config, app.Logger)
+                .GetAwaiter().GetResult();
         }
     }
+
+    // Does nothing until a liveness check exists
+    jobManager.AddOrUpdateLivenessJob();
 }
 
 app.UseFileServer(new FileServerOptions

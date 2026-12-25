@@ -6,6 +6,7 @@ public interface IHealthChecksClient
 {
     Task PingSuccessAsync(string pingUrl);
     Task PingFailureAsync(string pingUrl, string body);
+    Task PingLogAsync(string pingUrl, string body);
 
     Task<string> CreateCheckAsync(string apiBaseUrl, string apiKey, string name, int timeout, int grace);
     Task<bool> RenameCheckAsync(string apiBaseUrl, string apiKey, string uuid, string newName);

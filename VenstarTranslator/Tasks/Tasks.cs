@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
+using System.Threading.Tasks;
 
 using Hangfire;
 
@@ -34,5 +35,17 @@ public class Tasks
             sensorOperations.SendDataPacket(sensor);
             dbContext.SaveChanges();
         }
+    }
+
+    /// <summary>
+    /// Tells healthchecks.io that the app is alive. Runs through Hangfire on purpose: the sensor
+    /// broadcasts depend on it, so a stuck scheduler has to show up as a missed ping too.
+    /// </summary>
+    [JobDisplayName("Send the app liveness ping")]
+    public async Task SendLivenessPing()
+    {
+        var settings = _serviceProvider.GetRequiredService<ISettingsService>().GetSettings();
+        var pingUrl = HealthChecksClient.GetPingUrl(settings, settings.LivenessCheckUuid);
+        await _serviceProvider.GetRequiredService<IHealthChecksClient>().PingSuccessAsync(pingUrl);
     }
 }

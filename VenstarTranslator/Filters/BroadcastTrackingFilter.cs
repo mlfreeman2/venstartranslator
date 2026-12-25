@@ -53,7 +53,8 @@ public class BroadcastTrackingFilterAttribute : JobFilterAttribute, IServerFilte
         }
 
         // Build the healthchecks.io ping URL from settings mode + per-sensor UUID
-        var healthCheckPingUrl = HealthChecksClient.GetPingUrl(settingsService.GetSettings(), sensor.HealthCheckUuid);
+        var settings = settingsService.GetSettings();
+        var healthCheckPingUrl = HealthChecksClient.GetPingUrl(settings, sensor.HealthCheckUuid);
 
         if (context.Exception == null)
         {
@@ -118,12 +119,13 @@ public class BroadcastTrackingFilterAttribute : JobFilterAttribute, IServerFilte
                 failureBody = HealthChecksClient.BuildFailureBody(actualException);
             }
 
-            // Fire-and-forget healthchecks.io failure ping
+            // Fire-and-forget healthchecks.io ping: /log below the failure threshold, /fail from there on
             if (healthCheckPingUrl != null)
             {
                 var url = healthCheckPingUrl;
                 var body = failureBody;
-                _ = Task.Run(() => healthChecks.PingFailureAsync(url, body));
+                var failures = sensor.ConsecutiveFailures;
+                _ = Task.Run(() => HealthChecksClient.ReportBroadcastFailureAsync(healthChecks, settings, url, failures, body));
             }
 
             // Check if broadcasts have become stale (thermostat would show error at this point)

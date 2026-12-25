@@ -671,6 +671,7 @@ function openSettings() {
 
       document.getElementById('settings-selfHostedUrl').value = data.healthChecksSelfHostedUrl || '';
       document.getElementById('settings-healthChecksApiKey').value = data.healthChecksApiKey || '';
+      document.getElementById('settings-failureThreshold').value = data.healthChecksFailureThreshold;
 
       toggleHealthChecksMode();
 
@@ -693,6 +694,10 @@ function toggleHealthChecksMode() {
   const mode = document.querySelector('input[name="healthChecksMode"]:checked')?.value || 'none';
   document.getElementById('selfhosted-url-group').style.display = mode === 'selfhosted' ? '' : 'none';
   document.getElementById('api-key-group').style.display = mode !== 'none' ? '' : 'none';
+  document.getElementById('failure-threshold-group').style.display = mode !== 'none' ? '' : 'none';
+
+  const hasApiKey = document.getElementById('settings-healthChecksApiKey').value.trim() !== '';
+  document.getElementById('failure-threshold-grace-note').style.display = hasApiKey ? 'none' : '';
 }
 
 /**
@@ -703,6 +708,7 @@ function saveSettings() {
   const mode = document.querySelector('input[name="healthChecksMode"]:checked')?.value || 'none';
   const selfHostedUrl = document.getElementById('settings-selfHostedUrl').value;
   const healthChecksApiKey = document.getElementById('settings-healthChecksApiKey').value;
+  const failureThreshold = Number(document.getElementById('settings-failureThreshold').value);
 
   if (mode === 'selfhosted' && !selfHostedUrl.trim()) {
     showResponseModal(
@@ -720,6 +726,14 @@ function saveSettings() {
     return;
   }
 
+  if (!Number.isInteger(failureThreshold) || failureThreshold < 1 || failureThreshold > 15) {
+    showResponseModal(
+      '<i class="fas fa-exclamation-triangle text-warning me-2"></i>Alert After Consecutive Failures must be a whole number from 1 to 15.',
+      'Validation Error'
+    );
+    return;
+  }
+
   const saveBtn = document.querySelector('#settingsModal .btn-primary');
   saveBtn.classList.add('disabled');
   saveBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Saving...';
@@ -731,7 +745,8 @@ function saveSettings() {
       instanceName: instanceName || null,
       healthChecksMode: mode,
       healthChecksSelfHostedUrl: mode === 'selfhosted' ? (selfHostedUrl || null) : null,
-      healthChecksApiKey: mode !== 'none' ? (healthChecksApiKey || null) : null
+      healthChecksApiKey: mode !== 'none' ? (healthChecksApiKey || null) : null,
+      healthChecksFailureThreshold: failureThreshold
     })
   })
   .then(response => {
