@@ -107,7 +107,7 @@ The application runs on port 8080 by default (HTTP). The web UI is accessible at
 - **Entity Framework Core**: SQLite database for sensor persistence
 - **Hangfire**: Background job scheduling with SQLite storage
 - **Newtonsoft.Json**: JSON parsing and JSONPath queries (`SelectToken`)
-- **Protocol Buffers** (`protobuf-net` and `Google.Protobuf`): Sensor packet serialization
+- **Protocol Buffers** (`protobuf-net`): Sensor packet serialization
 - **UnitsNet**: Temperature unit conversions
 
 ### Database Migrations

@@ -204,7 +204,7 @@ public class FIRMWARECHUNK
     [ProtoMember(2)]
     public FirmwareType? Type { get; set; }
 
-    [ProtoMember(3)]
+    [ProtoMember(3, OverwriteList = true)]
     public byte[] Data { get; set; }
 }
 
@@ -218,6 +218,6 @@ public class FIRMWARECOMPLETE
     [ProtoMember(2)]
     public uint? ModuleChecksum { get; set; }
 
-    [ProtoMember(3)]
+    [ProtoMember(3, OverwriteList = true)]
     public byte[] ServicePackSignature { get; set; }
 }
